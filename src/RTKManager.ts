@@ -53,7 +53,7 @@ export class RTKManager {
   private mqttClient: mqtt.MqttClient | null = null;
   private isMQTTConnected: boolean = false;
   private isConnectingMQTT: boolean = false;
-  private mqttTimeout: NodeJS.Timeout | null = null;
+  private mqttTimeout: ReturnType<typeof setTimeout> | null = null;
   
   // BLE state
   private bleDevice: Device | null = null;
@@ -63,7 +63,6 @@ export class RTKManager {
   
   // Internal refs
   private isSending: boolean = false;
-  private messageQueue: Uint8Array[] = [];
 
   constructor(config: RTKConfig, handlers?: RTKEventHandlers) {
     this.config = {
@@ -91,12 +90,13 @@ export class RTKManager {
     this.handlers = { ...this.handlers, ...handlers };
   }
 
-  // Log helper
-  private log(message: string): void {
+  // Log helper - chỉ log coordinates để giảm lag
+  private log(message: string, isCoordinate: boolean = false): void {
     const timestamp = new Date().toLocaleTimeString();
     const logMessage = `[${timestamp}] ${message}`;
     console.log(logMessage);
-    if (this.handlers.onLog) {
+    // Chỉ gọi handler cho coordinates để giảm lag
+    if (isCoordinate && this.handlers.onLog) {
       this.handlers.onLog(logMessage);
     }
   }
@@ -303,9 +303,7 @@ export class RTKManager {
 
   // Send RTCM data to BLE
   private async sendRTCMToBLE(rtcm: Uint8Array): Promise<void> {
-    if (!this.bleDevice || !this.isBLEConnected || this.isSending) return;
-
-    this.isSending = true;
+    if (!this.bleDevice || !this.isBLEConnected) return;
 
     try {
       const isConnected = await this.bleDevice.isConnected();
@@ -314,48 +312,35 @@ export class RTKManager {
         return;
       }
 
-      for (let i = 0; i < rtcm.length; i += this.config.chunkSize) {
-        const chunk = rtcm.slice(i, i + this.config.chunkSize);
-        const base64 = Buffer.from(chunk).toString('base64');
+      // Gửi toàn bộ data một lần, không chia chunk
+      const base64 = Buffer.from(rtcm).toString('base64');
 
-        await this.bleDevice.writeCharacteristicWithResponseForService(
-          this.config.serviceUuid,
-          this.config.txCharacteristicUuid,
-          base64,
-        );
+      await this.bleDevice.writeCharacteristicWithResponseForService(
+        this.config.serviceUuid,
+        this.config.txCharacteristicUuid,
+        base64,
+      );
 
-        await new Promise(r => setTimeout(r, 20));
-      }
-
-      console.log('✅ RTCM sent safely');
+      // Bỏ log để giảm lag
+      // this.log(`✅ Sent ${rtcm.length} bytes to BLE (full data)`);
     } catch (e: any) {
       console.error('❌ BLE send error:', e.message);
       this.setBleDevice(null);
       if (this.handlers.onBLEError) {
         this.handlers.onBLEError(e);
       }
-    } finally {
-      this.isSending = false;
     }
   }
 
-  // Process message queue
-  private async processMessageQueue(): Promise<void> {
-    if (this.isSending || this.messageQueue.length === 0) {
+  // Public method to send data to BLE
+  async sendDataToBLE(data: Uint8Array): Promise<void> {
+    if (!this.isBLEConnected) {
+      this.log('⚠️ BLE not connected, cannot send data');
       return;
     }
 
-    this.isSending = true;
-
-    while (this.messageQueue.length > 0) {
-      const rtcm = this.messageQueue.shift();
-      if (rtcm) {
-        await this.sendRTCMToBLE(rtcm);
-        await new Promise(resolve => setTimeout(resolve, 20));
-      }
-    }
-
-    this.isSending = false;
+    // Gửi trực tiếp không qua queue
+    await this.sendRTCMToBLE(data);
   }
 
   // Start monitoring BLE characteristic
@@ -424,7 +409,8 @@ export class RTKManager {
             if (this.handlers.onCoordinates) {
               this.handlers.onCoordinates(coord);
             }
-            this.log(`📍 Coordinates: H=${coord.heading}, Lat=${coord.lat}, Lon=${coord.lon}`);
+            // Chỉ log coordinates
+            this.log(`📍 Coordinates: H=${coord.heading}, Lat=${coord.lat}, Lon=${coord.lon}`, true);
           }
 
           if (this.handlers.onBLEData) {
@@ -470,8 +456,6 @@ export class RTKManager {
         }
       }
 
-      this.messageQueue = [];
-      this.isSending = false;
       this.setBleDevice(null);
 
       if (this.handlers.onBLEDisconnected) {
@@ -482,8 +466,6 @@ export class RTKManager {
     } catch (e: any) {
       this.log(`❌ BLE disconnect error: ${e.message}`);
       this.setBleDevice(null);
-      this.messageQueue = [];
-      this.isSending = false;
     }
   }
 
@@ -670,21 +652,21 @@ export class RTKManager {
 
     mqttClient.on('message', async (topic, payload) => {
       const rtcm = new Uint8Array(payload);
-      this.log(`📨 MQTT ${topic}: ${rtcm.length} bytes`);
+      // Bỏ log để giảm lag - chỉ log trong console
+      console.log(`📨 MQTT ${topic}: ${rtcm.length} bytes`);
 
       if (this.handlers.onMQTTMessage) {
         this.handlers.onMQTTMessage(topic, rtcm);
       }
 
       if (!this.isBLEConnected) {
-        this.log('⚠️ BLE not connected, skipping RTCM data');
+        // Bỏ log để giảm lag
+        // this.log('⚠️ BLE not connected, skipping RTCM data');
         return;
       }
 
-      this.messageQueue.push(rtcm);
-      this.processMessageQueue().catch(e => {
-        console.error('[DEBUG] Queue processing error:', e);
-      });
+      // Gửi trực tiếp lên BLE không qua queue
+      await this.sendRTCMToBLE(rtcm);
     });
   }
 
@@ -764,7 +746,6 @@ export class RTKManager {
       isConnectingMQTT: this.isConnectingMQTT,
       isBLEConnected: this.isBLEConnected,
       isConnectingBLE: this.isConnectingBLE,
-      queueLength: this.messageQueue.length,
     };
   }
 
