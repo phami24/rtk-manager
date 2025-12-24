@@ -1,4 +1,29 @@
 {
-  "name": "rtkApp",
-  "displayName": "rtkApp"
+  "expo": {
+    "name": "rtkApp",
+    "slug": "rtkApp",
+    "version": "1.0.0",
+    "platforms": ["ios", "android"],
+
+    "ios": {
+      "bundleIdentifier": "com.yourname.rtkapp",
+      "infoPlist": {
+        "NSBluetoothAlwaysUsageDescription": "App cần Bluetooth để kết nối RTK",
+        "NSBluetoothPeripheralUsageDescription": "App cần Bluetooth để kết nối RTK",
+        "NSLocationWhenInUseUsageDescription": "App cần location để scan BLE"
+      }
+    },
+
+    "android": {
+      "package": "com.yourname.rtkapp",
+
+      "permissions": [
+        "BLUETOOTH",
+        "BLUETOOTH_ADMIN",
+        "BLUETOOTH_SCAN",
+        "BLUETOOTH_CONNECT",
+        "ACCESS_FINE_LOCATION"
+      ]
+    }
+  }
 }
